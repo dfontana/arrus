@@ -2,7 +2,7 @@ mod http_client;
 
 use anyhow::Context;
 use anyhow::bail;
-use axum::async_trait;
+use async_trait::async_trait;
 use http_client::HttpClient;
 pub use http_client::HttpConfig;
 use kitchen_sink::simple_store::{Fetcher, Store};

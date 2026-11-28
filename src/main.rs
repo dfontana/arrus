@@ -23,7 +23,7 @@ Bridge is a WSS which:
 */
 #[tokio::main]
 async fn main() -> Result<(), anyhow::Error> {
-    logging::initalize_logging();
+    logging::initialize_logging();
 
     let config = load_config()?;
     info!("Loaded config: {:#?}", config);

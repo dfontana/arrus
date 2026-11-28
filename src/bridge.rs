@@ -97,24 +97,23 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         // Catch up to the activity feed, eg if a game was detected but there was no discord client this
         // will feed it in.
         let messages = state.last_messages.read().await;
-        for (_, message) in messages.iter() {
-            if message.has_activity() {
-                if let Ok(json) = serde_json::to_string(message) {
-                    if sender.send(Message::Text(json)).await.is_err() {
-                        error!("Failed to send catch-up message");
-                        return;
-                    }
-                }
+        for message in messages.values() {
+            if message.has_activity()
+                && let Ok(json) = serde_json::to_string(message)
+                && sender.send(Message::Text(json.into())).await.is_err()
+            {
+                error!("Failed to send catch-up message");
+                return;
             }
         }
     }
 
     let send_task = tokio::spawn(async move {
         while let Ok(message) = broadcast_rx.recv().await {
-            if let Ok(json) = serde_json::to_string(&message) {
-                if sender.send(Message::Text(json)).await.is_err() {
-                    break;
-                }
+            if let Ok(json) = serde_json::to_string(&message)
+                && sender.send(Message::Text(json.into())).await.is_err()
+            {
+                break;
             }
         }
     });

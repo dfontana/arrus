@@ -89,37 +89,37 @@ pub fn load_config() -> Result<Config, anyhow::Error> {
         config.database.http.user_agent = user_agent;
     }
 
-    if let Ok(timeout_str) = env::var("ARRUS_DB_TIMEOUT") {
-        if let Ok(timeout_secs) = timeout_str.parse::<u64>() {
-            config.database.http.timeout = Duration::from_secs(timeout_secs);
-        }
+    if let Ok(timeout_str) = env::var("ARRUS_DB_TIMEOUT")
+        && let Ok(timeout_secs) = timeout_str.parse::<u64>()
+    {
+        config.database.http.timeout = Duration::from_secs(timeout_secs);
     }
 
-    if let Ok(retries_str) = env::var("ARRUS_DB_MAX_RETRIES") {
-        if let Ok(retries) = retries_str.parse::<u32>() {
-            config.database.http.max_retries = retries;
-        }
+    if let Ok(retries_str) = env::var("ARRUS_DB_MAX_RETRIES")
+        && let Ok(retries) = retries_str.parse::<u32>()
+    {
+        config.database.http.max_retries = retries;
     }
 
     // DB Scheduler configuration
-    if let Ok(interval_str) = env::var("ARRUS_DB_UPDATE_INTERVAL") {
-        if let Ok(interval_seconds) = interval_str.parse::<u64>() {
-            config.database.update_interval = Duration::from_secs(interval_seconds);
-        }
+    if let Ok(interval_str) = env::var("ARRUS_DB_UPDATE_INTERVAL")
+        && let Ok(interval_seconds) = interval_str.parse::<u64>()
+    {
+        config.database.update_interval = Duration::from_secs(interval_seconds);
     }
 
     // Bridge configuration
-    if let Ok(port_str) = std::env::var("ARRPC_BRIDGE_PORT") {
-        if let Ok(port) = port_str.parse::<u16>() {
-            config.bridge.port = port;
-        }
+    if let Ok(port_str) = std::env::var("ARRPC_BRIDGE_PORT")
+        && let Ok(port) = port_str.parse::<u16>()
+    {
+        config.bridge.port = port;
     }
 
     // Logger
-    if let Ok(log_level_str) = env::var("ARRUS_LOG_LEVEL") {
-        if let Ok(log_level) = log_level_str.parse::<Level>() {
-            config.log_level = log_level;
-        }
+    if let Ok(log_level_str) = env::var("ARRUS_LOG_LEVEL")
+        && let Ok(log_level) = log_level_str.parse::<Level>()
+    {
+        config.log_level = log_level;
     }
 
     Ok(config)
