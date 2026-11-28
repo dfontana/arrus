@@ -1,66 +1,157 @@
 name: release
 
 on:
+  pull_request:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build:
     name: build (${{ matrix.target }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+    env:
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
+      - name: Check release version
+        if: github.event_name == 'push'
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er --arg manifest "$GITHUB_WORKSPACE/Cargo.toml" \
+              '.packages[] | select(.name == "arrus" and .manifest_path == $manifest) | .version')
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ||
+                "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Expected a stable tag matching Cargo.toml (v$version), got $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libssl-dev
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+          save-if: ${{ github.event_name == 'push' }}
 
-      - name: Build
-        run: cargo build --release --target ${{ matrix.target }}
+      - name: Test and build
+        run: |
+          cargo test --locked --target "$TARGET"
+          cargo build --locked --release --target "$TARGET"
 
       - name: Package
         run: |
-          bin="target/${{ matrix.target }}/release/arrus"
-          out="arrus-${{ matrix.target }}"
-          tar -czf "${out}.tar.gz" -C "$(dirname "$bin")" arrus
-          echo "asset=${out}.tar.gz" >> "$GITHUB_ENV"
+          bin="target/$TARGET/release/arrus"
+          test -x "$bin"
+          tar -czf "arrus-$TARGET.tar.gz" -C "$(dirname "$bin")" arrus
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
           name: arrus-${{ matrix.target }}
-          path: ${{ env.asset }}
+          path: arrus-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
 
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v3
-        with:
-          files: ${{ env.asset }}
-
-  notify-tap:
-    name: bump homebrew tap
+  publish:
+    name: publish verified release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'push' && github.event.created &&
+      github.repository == 'dfontana/arrus' && github.actor_id == github.repository_owner_id &&
+      startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: arrus-release-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      GH_REPO: ${{ github.repository }}
     steps:
-      - name: Trigger formula update
-        env:
-          GH_TOKEN: ${{ secrets.TAP_DISPATCH_TOKEN }}
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/release-artifacts
+
+      - name: Verify archives
+        working-directory: ${{ runner.temp }}/release-artifacts
         run: |
-          gh api repos/dfontana/homebrew-tap/dispatches \
-            -f event_type=arrus-release \
-            -F client_payload[tag]="${{ github.ref_name }}"
+          x64=arrus-x86_64-unknown-linux-gnu
+          arm64=arrus-aarch64-unknown-linux-gnu
+          expected=$(printf '%s\n' "$x64" "$arm64" "$x64/$x64.tar.gz" "$arm64/$arm64.tar.gz" | LC_ALL=C sort)
+          actual=$(find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
+          if [[ "$actual" != "$expected" ]]; then
+            echo 'Expected exactly one arrus archive for each Linux target' >&2
+            exit 1
+          fi
+          for target in "$x64" "$arm64"; do
+            archive="$target/$target.tar.gz"
+            listing=$(tar -tzf "$archive")
+            if [[ ! -f "$archive" || -L "$archive" || "$listing" != arrus ]]; then
+              echo "Expected a single root-level arrus in $archive" >&2
+              exit 1
+            fi
+          done
+
+      - name: Create draft, verify uploads, and publish
+        working-directory: ${{ runner.temp }}/release-artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          x64=arrus-x86_64-unknown-linux-gnu
+          arm64=arrus-aarch64-unknown-linux-gnu
+          assets=("$x64/$x64.tar.gz" "$arm64/$arm64.tar.gz")
+
+          verify_tag() {
+            gh api "repos/$GH_REPO/git/ref/tags/$tag" |
+              jq -e --arg ref "$GITHUB_REF" --arg sha "$GITHUB_SHA" \
+                '.ref == $ref and .object.type == "commit" and .object.sha == $sha' >/dev/null
+          }
+
+          # Checking the published release by tag alone would miss drafts.
+          if ! gh api --paginate "repos/$GH_REPO/releases?per_page=100" |
+            jq -es --arg tag "$tag" 'length > 0 and all(.[][]; .tag_name != $tag)' >/dev/null; then
+            echo "Cannot confirm that $tag has no release or draft; refusing to publish" >&2
+            exit 1
+          fi
+          verify_tag
+          draft_url=$(gh release create "$tag" --draft --verify-tag --generate-notes)
+          gh release upload "$tag" "${assets[@]}"
+
+          expected=$(for asset in "${assets[@]}"; do
+            jq -n --arg name "${asset##*/}" --argjson size "$(stat -c %s "$asset")" \
+              '{name: $name, size: $size, state: "uploaded"}'
+          done | jq -cs 'sort_by(.name)')
+          gh release view "$tag" --json url,tagName,isDraft,isPrerelease,assets |
+            jq -e --arg url "$draft_url" --arg tag "$tag" --argjson expected "$expected" '
+              .url == $url and .tagName == $tag and .isDraft and ( .isPrerelease | not ) and
+              ( .assets | all(.size > 0) and (map({name, size, state}) | sort_by(.name)) == $expected )
+            ' >/dev/null
+          verify_tag
+          gh release edit "$tag" --draft=false
